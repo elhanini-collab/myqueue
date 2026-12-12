@@ -544,7 +544,8 @@ function renderSettings() {
       <p class="small">${esc(S.user?.email || '')}</p>
       <label class="check"><input type="checkbox" data-action="pref-remove" ${ls.get('mq-remove', true) ? 'checked' : ''}> Quitar de YouTube los vídeos que marco como vistos</label>
       <button class="btn danger" data-action="signout">Cerrar sesión</button>
-    </div>`;
+    </div>
+    <p class="small" style="text-align:center">MyQueue · versión ${esc(loadedVersion || '…')}</p>`;
 }
 
 /* ---------------- Hojas (sheets) ---------------- */
@@ -1038,7 +1039,7 @@ async function checkVersion() {
     const r = await fetch(`version.json?t=${Date.now()}`, { cache: 'no-store' });
     if (!r.ok) return;
     const { version } = await r.json();
-    if (!loadedVersion) { loadedVersion = version; return; }
+    if (!loadedVersion) { loadedVersion = version; if (S.view === 'settings') render(); return; }
     if (version !== loadedVersion && !S.updateAvailable) { S.updateAvailable = true; render(); }
   } catch {}
 }
