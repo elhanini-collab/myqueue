@@ -133,8 +133,9 @@ function renderOnboarding() {
     return `
       <div class="hero"><h1>Elige tus playlists</h1><p>Marca las que quieres que MyQueue te ayude a ver. "Ver más tarde" no se puede leer desde fuera de YouTube.</p></div>
       <div class="box">
-        ${S.playlists.map((p) => `<label class="check"><input type="checkbox" data-action="pick" data-id="${esc(p.id)}" ${S.picked.has(p.id) ? 'checked' : ''}><span style="flex:1">${esc(p.title)}</span><span class="small">${p.count}</span></label>`).join('')}
+        ${playlistRows('pick')}
       </div>
+      ${playlistLinkForm()}
       <button class="btn primary block" data-action="import" ${S.busy || !S.picked.size ? 'disabled' : ''}>${S.busy ? esc(S.busy) : `Importar unos ${total} vídeos`}</button>`;
   }
   const p = processingProgress(S.data.videos);
@@ -155,6 +156,46 @@ function renderOnboarding() {
     ${S.data.meta.lastError ? `<p class="small" style="color:var(--ocio-text)">Último aviso del servidor: ${esc(S.data.meta.lastError)}</p>` : ''}
     <button class="btn primary block" data-action="finish-onboarding" ${canStart ? '' : 'disabled'}>${canStart ? 'Empezar a usar MyQueue' : 'Clasificando…'}</button>
     <p class="small" style="text-align:center">Los vídeos que aún no tengan análisis completo se analizan al momento cuando te toquen.</p>`;
+}
+
+function playlistRows(mode) {
+  return S.playlists.map((p) => `
+    <label class="check">
+      <input type="checkbox" ${mode === 'pick' ? 'data-action="pick"' : 'class="pl"'} data-id="${esc(p.id)}" value="${esc(p.id)}" ${S.picked.has(p.id) ? 'checked' : ''}>
+      <span style="flex:1;min-width:0">${esc(p.title)}${p.external ? `<br><span class="small">de ${esc(p.channel || 'otro canal')}</span>` : ''}</span>
+      <span class="small">${p.count}</span>
+    </label>`).join('');
+}
+
+function playlistLinkForm() {
+  return `
+    <form class="box" data-form="playlist-add">
+      <label class="box-title" for="pl-url">¿Una playlist de otro canal?</label>
+      <p class="small">Pega su enlace. Vale cualquier playlist pública u oculta, por ejemplo las de Blog Del Fotógrafo.</p>
+      <div class="field">
+        <input id="pl-url" class="input" name="url" placeholder="https://www.youtube.com/playlist?list=…" autocomplete="off">
+        <button class="btn" type="submit">Añadir</button>
+      </div>
+    </form>`;
+}
+
+async function addPlaylistByLink(text) {
+  const id = YT.extractPlaylistId(text);
+  if (!id) return toast('No reconozco ese enlace de playlist.');
+  if (S.playlists?.some((p) => p.id === id)) { S.picked.add(id); render(); return toast('Esa playlist ya está en la lista.'); }
+  try {
+    const token = getYouTubeToken() || (DEMO ? 'demo' : null);
+    if (!token) return toast('Primero conecta YouTube.');
+    const info = await YT.playlistInfo(token, id);
+    const extra = [...(S.data.profile.extraPlaylists || []).filter((p) => p.id !== id), info];
+    await store.setProfile({ extraPlaylists: extra });
+    S.playlists = [...(S.playlists || []), info];
+    S.picked.add(id);
+    render();
+    toast(`Añadida: ${info.title}`);
+  } catch (e) {
+    toast(e.message || String(e), 5000);
+  }
 }
 
 /* ----- Piezas del onboarding (también en Ajustes y Bandeja) ----- */
@@ -605,7 +646,8 @@ async function removeEverywhere(v) {
     try {
       if (!token) throw new Error('sin token');
       await YT.removeFromPlaylist(token, itemId);
-    } catch {
+    } catch (e) {
+      if (e instanceof YT.YouTubeForbiddenError) continue; // playlist de otro canal: solo se marca en MyQueue
       await store.queueRemoval({ videoId: v.id, playlistId, itemId });
     }
   }
@@ -614,7 +656,10 @@ async function removeEverywhere(v) {
 async function flushRemovals(token) {
   const list = await store.listRemovals();
   for (const r of list) {
-    try { await YT.removeFromPlaylist(token, r.itemId); await store.clearRemoval(r._id); } catch (e) { if (e instanceof YT.YouTubeAuthError) break; }
+    try { await YT.removeFromPlaylist(token, r.itemId); await store.clearRemoval(r._id); } catch (e) {
+      if (e instanceof YT.YouTubeAuthError) break;
+      if (e instanceof YT.YouTubeForbiddenError) await store.clearRemoval(r._id); // sin permiso: no reintentar
+    }
   }
 }
 
@@ -641,7 +686,9 @@ async function loadPlaylists() {
   if (!token) { S.needToken = true; S.playlists = null; render(); return; }
   S.needToken = false;
   try {
-    S.playlists = await YT.listPlaylists(token);
+    const own = await YT.listPlaylists(token);
+    const extras = (S.data.profile.extraPlaylists || []).filter((x) => !own.some((p) => p.id === x.id));
+    S.playlists = [...own, ...extras];
     const saved = S.data.profile.playlists;
     S.picked = new Set(saved?.length ? saved : S.playlists.map((p) => p.id));
   } catch (e) {
@@ -866,11 +913,21 @@ const actions = {
     openSheet('<h2>Cargando playlists…</h2><div class="empty"><div class="spinner"></div></div>', () => {});
     await loadPlaylists();
     if (!S.playlists) return closeSheet();
+    actions['reopen-playlists']();
+  },
+  'reopen-playlists'() {
     openSheet(`
       <h2>Tus playlists</h2>
-      ${S.playlists.map((p) => `<label class="check"><input type="checkbox" class="pl" value="${esc(p.id)}" ${S.picked.has(p.id) ? 'checked' : ''}><span style="flex:1">${esc(p.title)}</span><span class="small">${p.count}</span></label>`).join('')}
+      ${playlistRows('sheet')}
+      <p class="small">Para añadir una playlist de otro canal, pega su enlace en el paso de elegir playlists o aquí:</p>
+      <div class="field"><input id="pl-url-sheet" class="input" placeholder="Enlace de la playlist" autocomplete="off"><button class="btn" data-sheet-action="add-link">Añadir</button></div>
       <div class="btn-row"><button class="btn ghost" data-sheet-action="close">Cancelar</button><button class="btn primary" data-sheet-action="save">Guardar y sincronizar</button></div>`, (act, b, root) => {
-      if (act === 'save') {
+      if (act === 'add-link') {
+        // Conserva lo marcado y vuelve a abrir la hoja con la playlist nueva
+        S.picked = new Set([...root.querySelectorAll('.pl:checked')].map((i) => i.value));
+        const val = root.querySelector('#pl-url-sheet').value;
+        addPlaylistByLink(val).then(() => { closeSheet(); actions['reopen-playlists'](); });
+      } else if (act === 'save') {
         const ids = [...root.querySelectorAll('.pl:checked')].map((i) => i.value);
         closeSheet();
         if (ids.length) sync(ids);
@@ -895,6 +952,13 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('submit', (e) => {
+  const plForm = e.target.closest('[data-form="playlist-add"]');
+  if (plForm) {
+    e.preventDefault();
+    const input = plForm.querySelector('input');
+    addPlaylistByLink(input.value);
+    return;
+  }
   const form = e.target.closest('[data-form="inbox-add"]');
   if (!form) return;
   e.preventDefault();

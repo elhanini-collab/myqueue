@@ -5,6 +5,7 @@ import { DEMO_VIDEOS } from './demo-data.js';
 const API = 'https://www.googleapis.com/youtube/v3/';
 
 export class YouTubeAuthError extends Error {}
+export class YouTubeForbiddenError extends Error {}
 
 async function yt(token, path, params = {}, method = 'GET') {
   const url = new URL(API + path);
@@ -13,6 +14,7 @@ async function yt(token, path, params = {}, method = 'GET') {
   if (res.status === 401) throw new YouTubeAuthError('El permiso de YouTube ha caducado');
   if (method === 'DELETE') {
     if (res.status === 204 || res.status === 404) return null; // 404: ya no estaba
+    if (res.status === 403) throw new YouTubeForbiddenError('Sin permiso para quitarlo de esa playlist');
     throw new Error(`YouTube ${res.status}`);
   }
   const body = await res.json();
@@ -47,6 +49,30 @@ export async function listPlaylists(token) {
   }
   const items = await paged(token, 'playlists', { part: 'snippet,contentDetails', mine: 'true' });
   return items.map((p) => ({ id: p.id, title: p.snippet.title, count: p.contentDetails.itemCount }));
+}
+
+export function extractPlaylistId(text) {
+  if (!text) return null;
+  const m = /[?&]list=([A-Za-z0-9_-]+)/.exec(text);
+  if (m) return m[1];
+  const bare = /^(PL|UU|FL|OL|LL)[A-Za-z0-9_-]{8,}$/.exec(text.trim());
+  return bare ? bare[0] : null;
+}
+
+/** Datos de una playlist cualquiera (pública u oculta), sea del canal que sea. */
+export async function playlistInfo(token, id) {
+  if (id === 'WL' || id === 'LL') throw new Error('YouTube no deja leer "Ver más tarde" ni "Me gusta" desde fuera');
+  if (DEMO) return { id, title: 'Playlist añadida por enlace', count: 0, channel: 'Otro canal', external: true };
+  const [pl, me] = await Promise.all([
+    yt(token, 'playlists', { part: 'snippet,contentDetails', id }),
+    yt(token, 'channels', { part: 'id', mine: 'true' }).catch(() => ({ items: [] })),
+  ]);
+  const p = pl.items?.[0];
+  if (!p) throw new Error('No encuentro esa playlist. ¿Es privada de otro canal?');
+  return {
+    id: p.id, title: p.snippet.title, count: p.contentDetails.itemCount, channel: p.snippet.channelTitle,
+    external: p.snippet.channelId !== me.items?.[0]?.id,
+  };
 }
 
 /**
