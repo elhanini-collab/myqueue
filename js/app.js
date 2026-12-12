@@ -75,6 +75,9 @@ function render() {
   const onboarded = S.user && S.data.profile.onboarded;
   $app.classList.toggle('no-nav', !onboarded);
   let html = DEMO ? '<div class="demo-banner">Modo demo: vídeos de ejemplo. Rellena js/config.js para conectar tu cuenta.</div>' : '';
+  if (S.updateAvailable) {
+    html += `<div class="update-banner" role="status"><span>Hay una versión nueva de MyQueue</span><button class="btn primary" style="min-height:36px;padding:0 14px;font-size:14px" data-action="update-app">Actualizar</button></div>`;
+  }
   if (S.user && S.view === 'clean' && S.data.profile.importedAt) html += renderClean();
   else if (!onboarded) html += renderOnboarding();
   else if (S.view === 'inbox') html += renderInbox();
@@ -938,6 +941,14 @@ const actions = {
     try { const r = await store.processNow(); toast(r?.message || 'Ronda terminada.'); } catch (e) { toast('Error: ' + (e.message || e), 5000); }
   },
   'pref-remove'(el) { ls.set('mq-remove', el.checked); },
+  async 'update-app'() {
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      await reg?.update();
+      reg?.waiting?.postMessage('skip-waiting');
+    } catch {}
+    location.reload();
+  },
   async signout() { await store.signOut(); location.reload(); },
 };
 
@@ -1019,6 +1030,21 @@ async function boot() {
   if (S.user) startSubscription();
   else render();
 }
+
+/* ---------------- Aviso de versión nueva ---------------- */
+let loadedVersion = null;
+async function checkVersion() {
+  try {
+    const r = await fetch(`version.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!r.ok) return;
+    const { version } = await r.json();
+    if (!loadedVersion) { loadedVersion = version; return; }
+    if (version !== loadedVersion && !S.updateAvailable) { S.updateAvailable = true; render(); }
+  } catch {}
+}
+checkVersion();
+setInterval(checkVersion, 10 * 60e3);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});

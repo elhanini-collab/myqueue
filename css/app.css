@@ -209,3 +209,9 @@ button.tag { min-height: 28px; }
 .spinner { width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid var(--tint); border-top-color: var(--accent); animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+.update-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  background: var(--tint); color: var(--accent-dark); border: 1px solid #D9D0FA;
+  padding: 10px 12px 10px 14px; border-radius: 12px; font-size: 14px; font-weight: 700;
+}
