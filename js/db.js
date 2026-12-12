@@ -99,6 +99,10 @@ class FirebaseStore {
     if (!channel) return;
     await this.F.setDoc(this.ref('meta', 'channels'), { [channel]: level }, { merge: true });
   }
+  async setChannelTopic(channel, topicId) {
+    if (!channel) return;
+    await this.F.setDoc(this.ref('meta', 'channelTopics'), { [channel]: topicId }, { merge: true });
+  }
   async addLog(log) { await this.F.addDoc(this.col('logs'), log); }
 
   async queueRemoval(r) { await this.F.setDoc(this.ref('removals', `${r.playlistId}_${r.itemId}`), r); }
@@ -171,6 +175,7 @@ class DemoStore {
   async setTopic(id, patch) { this.data.topics[id] = { ...(this.data.topics[id] || {}), ...patch }; this.save(); }
   async deleteTopic(id) { delete this.data.topics[id]; this.save(); }
   async setChannelPref(channel, level) { this.data.channels = { ...(this.data.channels || {}), [channel]: level }; this.save(); }
+  async setChannelTopic(channel, topicId) { this.data.channelTopics = { ...(this.data.channelTopics || {}), [channel]: topicId }; this.save(); }
   async addLog(log) { this.data.logs.push(log); this.save(); }
   async queueRemoval(r) { this.data.removals[`${r.playlistId}_${r.itemId}`] = r; this.save(); }
   async listRemovals() { return Object.entries(this.data.removals).map(([_id, r]) => ({ _id, ...r })); }

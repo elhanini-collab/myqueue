@@ -591,15 +591,48 @@ function sheetAttention(v) {
 }
 
 function sheetTopic(v) {
+  const sameChannel = S.data.videos.filter((x) => x.channel && x.channel === v.channel && x.id !== v.id && isPending(x) && x.topicSource !== 'user').length;
+  const topics = S.data.topics.slice().sort((a, b) => (a.kind === 'ocio') - (b.kind === 'ocio') || a.name.localeCompare(b.name));
   openSheet(`
     <h2>¿De qué tema es?</h2>
     <p class="small">${esc(v.title)}</p>
-    ${S.data.topics.map((t) => `<button class="btn block ${v.topicId === t.id ? 'primary' : ''}" data-sheet-action="set" data-id="${esc(t.id)}">${esc(t.name)} <span class="small" style="color:inherit;opacity:.8">· ${t.kind === 'ocio' ? 'ocio' : 'formativo'}</span></button>`).join('')}
-    <button class="btn ghost" data-sheet-action="close">Cancelar</button>`, async (act, b) => {
+    ${sameChannel ? `<label class="check"><input type="checkbox" id="topic-channel" checked> Aplicar también a ${sameChannel} vídeos más de ${esc(v.channel)}</label>` : ''}
+    ${topics.map((t) => `<button class="btn block ${v.topicId === t.id ? 'primary' : ''}" data-sheet-action="set" data-id="${esc(t.id)}">${esc(t.name)} <span class="small" style="color:inherit;opacity:.8">· ${t.kind === 'ocio' ? 'ocio' : 'formativo'}</span></button>`).join('')}
+    <div class="box" style="padding:12px;gap:8px">
+      <label class="box-title" for="new-topic">¿Ninguno encaja? Crea un tema</label>
+      <input id="new-topic" class="input" style="flex:none" placeholder="Nombre del tema nuevo" autocomplete="off">
+      <div class="btn-row">
+        <button class="btn" data-sheet-action="create" data-kind="formativo">Crear formativo</button>
+        <button class="btn" data-sheet-action="create" data-kind="ocio">Crear de ocio</button>
+      </div>
+    </div>
+    <button class="btn ghost" data-sheet-action="close">Cancelar</button>`, async (act, b, root) => {
     if (act === 'close') return closeSheet();
-    await store.updateVideo(v.id, { topicId: b.dataset.id, topicSource: 'user' });
+    let topicId = b.dataset.id;
+    if (act === 'create') {
+      const name = root.querySelector('#new-topic').value.trim();
+      if (!name) return toast('Escribe un nombre para el tema.');
+      const existing = S.data.topics.find((t) => t.name.toLowerCase() === name.toLowerCase());
+      if (existing) topicId = existing.id;
+      else {
+        topicId = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'tema';
+        while (S.data.topics.some((t) => t.id === topicId)) topicId += '-2';
+        await store.setTopic(topicId, { name, kind: b.dataset.kind, description: '', createdBy: 'user', createdAt: Date.now() });
+      }
+    }
+    const applyChannel = root.querySelector('#topic-channel')?.checked;
     closeSheet();
-    toast('Tema cambiado.');
+    await store.updateVideo(v.id, { topicId, topicSource: 'user' });
+    let n = 0;
+    if (applyChannel && v.channel) {
+      const ids = S.data.videos.filter((x) => x.channel === v.channel && x.id !== v.id && x.topicSource !== 'user').map((x) => x.id);
+      n = ids.length;
+      if (ids.length) await store.updateVideos(ids, { topicId, topicSource: 'channel' });
+      await store.setChannelTopic(v.channel, topicId);
+    }
+    S.currentId = null;
+    toast(n ? `Tema cambiado en ${n + 1} vídeos.` : 'Tema cambiado.');
+    render();
   });
 }
 

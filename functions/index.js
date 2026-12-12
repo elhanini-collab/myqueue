@@ -184,7 +184,7 @@ No propongas un tema nuevo si los vídeos caben razonablemente en uno existente.
   return added;
 }
 
-async function classifyBatch(uid, topics, videos, channelPrefs = {}) {
+async function classifyBatch(uid, topics, videos, channelPrefs = {}, channelTopics = {}) {
   const topicList = topics.map((t) => `- ${t.id}: ${t.name} (${t.kind}) ${t.description || ''}`).join('\n');
   const lines = videos.map((v) =>
     `[${v.id}] ${v.title} | canal: ${v.channel || '?'} | ${v.durationSec ? Math.round(v.durationSec / 60) + ' min' : 'duración ?'} | ${(v.description || '').replace(/\s+/g, ' ').slice(0, 280)}`).join('\n');
@@ -215,7 +215,11 @@ ${lines}` }], {
     const ref = db.doc(`users/${uid}/videos/${v.id}`);
     if (!r) continue; // se reintenta en la próxima ronda
     const patch = { status: { text: true }, confidence: Math.max(0, Math.min(1, r.confidence)) };
-    if (v.topicSource !== 'user') patch.topicId = valid.has(r.topicId) ? r.topicId : topics[0].id;
+    const chTopic = v.channel && valid.has(channelTopics[v.channel]) ? channelTopics[v.channel] : null;
+    if (v.topicSource !== 'user') {
+      if (chTopic) { patch.topicId = chTopic; patch.topicSource = 'channel'; }
+      else patch.topicId = valid.has(r.topicId) ? r.topicId : topics[0].id;
+    }
     const pref = v.channel && LEVELS.includes(channelPrefs[v.channel]) ? channelPrefs[v.channel] : null;
     if (pref && v.attentionSource !== 'user') { patch.attention = pref; patch.attentionSource = 'channel'; }
     else if (!v.attentionSource || v.attentionSource === 'text') { patch.attention = r.attention; patch.attentionSource = 'text'; }
@@ -246,10 +250,11 @@ async function runText(uid, deadline) {
   }
   // Preferencias por canal que el usuario ha marcado al calibrar o corregir
   const channelPrefs = (await db.doc(`users/${uid}/meta/channels`).get()).data() || {};
+  const channelTopics = (await db.doc(`users/${uid}/meta/channelTopics`).get()).data() || {};
   let done = 0;
   for (let i = 0; i < pending.length && Date.now() < deadline; i += TEXT_BATCH) {
     const chunk = pending.slice(i, i + TEXT_BATCH);
-    await classifyBatch(uid, topics, chunk, channelPrefs);
+    await classifyBatch(uid, topics, chunk, channelPrefs, channelTopics);
     done += chunk.length;
   }
   return done;
