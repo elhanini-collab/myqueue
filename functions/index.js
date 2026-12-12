@@ -142,12 +142,54 @@ ${lines}` }], {
   return topics;
 }
 
+/** Con temas ya creados: si entran vídeos que no encajan en ninguno, crea los temas nuevos necesarios. */
+async function addMissingTopics(uid, topics, videos) {
+  const minGroup = Math.max(3, Math.round(videos.length * 0.03));
+  const topicList = topics.map((t) => `- ${t.name} (${t.kind}): ${t.description || ''}`).join('\n');
+  const lines = videos.slice(0, 800).map((v) => `- ${v.title} — ${v.channel || ''}`).join('\n');
+  const out = await gemini([{ text:
+`Una persona ya tiene estos temas para organizar sus vídeos de YouTube pendientes:
+${topicList}
+
+Han entrado estos vídeos nuevos:
+${lines}
+
+¿Hay vídeos nuevos que NO encajan bien en ninguno de los temas actuales? Si hay un grupo de al menos ${minGroup} vídeos sobre algo que los temas actuales no cubren, propón temas nuevos para ellos (como mucho 5).
+Nombres cortos en español (1 a 3 palabras), distintos de los actuales. Marca cada uno como "formativo" (enseña algo útil) u "ocio" (humor, entretenimiento, series, música, reacciones, pasar el rato).
+No propongas un tema nuevo si los vídeos caben razonablemente en uno existente. Si no hace falta ninguno, devuelve la lista vacía.` }], {
+    type: 'OBJECT',
+    properties: {
+      topics: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
+        name: { type: 'STRING' }, kind: { type: 'STRING', enum: ['formativo', 'ocio'] }, description: { type: 'STRING' },
+      }, required: ['name', 'kind', 'description'] } },
+    },
+    required: ['topics'],
+  });
+  const added = [];
+  const names = new Set(topics.map((t) => t.name.toLowerCase()));
+  const batch = db.batch();
+  for (const t of (out.topics || []).slice(0, 5)) {
+    if (!t.name || names.has(t.name.toLowerCase())) continue;
+    let id = slug(t.name);
+    while (topics.some((x) => x.id === id) || added.some((x) => x.id === id)) id += '-2';
+    const doc = { name: t.name, kind: t.kind, description: t.description, isNew: true, createdAt: Date.now() };
+    added.push({ id, ...doc });
+    names.add(t.name.toLowerCase());
+    batch.set(db.doc(`users/${uid}/topics/${id}`), doc);
+  }
+  if (added.length) {
+    await batch.commit();
+    logger.info(`Temas nuevos para ${uid}: ${added.map((t) => t.name).join(', ')}`);
+  }
+  return added;
+}
+
 async function classifyBatch(uid, topics, videos, channelPrefs = {}) {
   const topicList = topics.map((t) => `- ${t.id}: ${t.name} (${t.kind}) ${t.description || ''}`).join('\n');
   const lines = videos.map((v) =>
     `[${v.id}] ${v.title} | canal: ${v.channel || '?'} | ${v.durationSec ? Math.round(v.durationSec / 60) + ' min' : 'duración ?'} | ${(v.description || '').replace(/\s+/g, ' ').slice(0, 280)}`).join('\n');
   const out = await gemini([{ text:
-`Clasifica cada vídeo en UNO de estos temas (usa el id exacto; si ninguno encaja, el más cercano):
+`Clasifica cada vídeo en UNO de estos temas (usa el id exacto; elige el que mejor encaje):
 ${topicList}
 
 ${ATTENTION_GUIDE}
@@ -198,6 +240,9 @@ async function runText(uid, deadline) {
   if (!topics.length) {
     const all = (await db.collection(`users/${uid}/videos`).get()).docs.map((d) => d.data());
     topics = await discoverTopics(uid, all);
+  } else if (pending.length >= 3) {
+    // Playlists o vídeos nuevos: crear los temas que hagan falta antes de clasificar
+    topics = [...topics, ...(await addMissingTopics(uid, topics, pending))];
   }
   // Preferencias por canal que el usuario ha marcado al calibrar o corregir
   const channelPrefs = (await db.doc(`users/${uid}/meta/channels`).get()).data() || {};

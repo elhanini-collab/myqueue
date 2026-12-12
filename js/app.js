@@ -248,7 +248,7 @@ function topicsEditor() {
     .slice().sort((a, b) => (a.kind === 'ocio') - (b.kind === 'ocio') || (counts[b.id] || 0) - (counts[a.id] || 0))
     .map((t) => `
       <div style="display:flex;align-items:center;gap:4px;min-height:44px">
-        <span style="flex:1;min-width:0;font-size:14px;font-weight:600">${esc(t.name)} <span class="small">· ${counts[t.id] || 0}</span></span>
+        <span style="flex:1;min-width:0;font-size:14px;font-weight:600">${esc(t.name)} <span class="small">· ${counts[t.id] || 0}</span>${t.isNew ? ` <button class="tag accent" style="min-height:24px;padding:2px 8px;font-size:11px" data-action="topic-seen" data-id="${esc(t.id)}" aria-label="Tema nuevo: ${esc(t.name)}. Marcar como revisado">Nuevo ✓</button>` : ''}</span>
         <button class="tag ${t.kind === 'ocio' ? 'ocio' : 'accent'}" data-action="toggle-kind" data-id="${esc(t.id)}" aria-label="${esc(t.name)}: ${t.kind === 'ocio' ? 'ocio' : 'formativo'}. Cambiar">${t.kind === 'ocio' ? 'Ocio' : 'Formativo'}</button>
         <button class="icon-btn" data-action="rename-topic" data-id="${esc(t.id)}" aria-label="Renombrar ${esc(t.name)}">${pen}</button>
         <button class="tag" data-action="merge-topic" data-id="${esc(t.id)}" aria-label="Juntar ${esc(t.name)} con otro tema">Juntar</button>
@@ -387,8 +387,15 @@ function renderNow() {
   const procCard = p.total && p.full < p.total
     ? `<div class="box"><div class="box-head"><span class="box-title">Procesando tus vídeos</span><span class="small">${Math.round((p.full / p.total) * 100)}%</span></div>${progressBars(p, true)}</div>` : '';
 
+  const fresh = S.data.topics.filter((t) => t.isNew);
+  const freshBox = fresh.length ? `
+    <a class="update-banner" href="#settings" style="text-decoration:none">
+      <span>${fresh.length === 1 ? 'Tema nuevo' : `${fresh.length} temas nuevos`}: ${fresh.map((t) => esc(t.name)).join(', ')}</span>
+      <span class="btn primary" style="min-height:36px;padding:0 14px;font-size:14px">Revisar</span>
+    </a>` : '';
   return `
     <div class="header"><div class="brand">MyQueue</div>${ocioPill}</div>
+    ${freshBox}
     <div class="tiles" role="group" aria-label="Nivel de atención">${tiles}</div>
     <div class="chips" role="group" aria-label="Minutos disponibles">${chips}</div>
     ${main}
@@ -893,7 +900,7 @@ const actions = {
   'edit-topic'() { const v = videoById(S.currentId); if (v) sheetTopic(v); },
   async 'toggle-kind'(el) {
     const t = topicOf(el.dataset.id);
-    await store.setTopic(t.id, { kind: t.kind === 'ocio' ? 'formativo' : 'ocio', kindSource: 'user' });
+    await store.setTopic(t.id, { kind: t.kind === 'ocio' ? 'formativo' : 'ocio', kindSource: 'user', isNew: false });
   },
   'rename-topic'(el) {
     const t = topicOf(el.dataset.id);
@@ -904,7 +911,7 @@ const actions = {
       <div class="btn-row"><button class="btn ghost" data-sheet-action="close">Cancelar</button><button class="btn primary" data-sheet-action="save">Guardar</button></div>`, async (act, b, root) => {
       if (act === 'save') {
         const name = root.querySelector('#topic-name').value.trim();
-        if (name) await store.setTopic(t.id, { name, nameSource: 'user' });
+        if (name) await store.setTopic(t.id, { name, nameSource: 'user', isNew: false });
       }
       closeSheet();
     });
@@ -942,6 +949,7 @@ const actions = {
     try { const r = await store.processNow(); toast(r?.message || 'Ronda terminada.'); } catch (e) { toast('Error: ' + (e.message || e), 5000); }
   },
   'pref-remove'(el) { ls.set('mq-remove', el.checked); },
+  async 'topic-seen'(el) { await store.setTopic(el.dataset.id, { isNew: false }); },
   async 'update-app'() {
     try {
       const reg = await navigator.serviceWorker?.getRegistration();
