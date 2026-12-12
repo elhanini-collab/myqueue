@@ -142,7 +142,7 @@ ${lines}` }], {
   return topics;
 }
 
-async function classifyBatch(uid, topics, videos) {
+async function classifyBatch(uid, topics, videos, channelPrefs = {}) {
   const topicList = topics.map((t) => `- ${t.id}: ${t.name} (${t.kind}) ${t.description || ''}`).join('\n');
   const lines = videos.map((v) =>
     `[${v.id}] ${v.title} | canal: ${v.channel || '?'} | ${v.durationSec ? Math.round(v.durationSec / 60) + ' min' : 'duración ?'} | ${(v.description || '').replace(/\s+/g, ' ').slice(0, 280)}`).join('\n');
@@ -174,7 +174,9 @@ ${lines}` }], {
     if (!r) continue; // se reintenta en la próxima ronda
     const patch = { status: { text: true }, confidence: Math.max(0, Math.min(1, r.confidence)) };
     if (v.topicSource !== 'user') patch.topicId = valid.has(r.topicId) ? r.topicId : topics[0].id;
-    if (!v.attentionSource || v.attentionSource === 'text') { patch.attention = r.attention; patch.attentionSource = 'text'; }
+    const pref = v.channel && LEVELS.includes(channelPrefs[v.channel]) ? channelPrefs[v.channel] : null;
+    if (pref && v.attentionSource !== 'user') { patch.attention = pref; patch.attentionSource = 'channel'; }
+    else if (!v.attentionSource || v.attentionSource === 'text') { patch.attention = r.attention; patch.attentionSource = 'text'; }
     batch.set(ref, patch, { merge: true });
   }
   await batch.commit();
@@ -197,10 +199,12 @@ async function runText(uid, deadline) {
     const all = (await db.collection(`users/${uid}/videos`).get()).docs.map((d) => d.data());
     topics = await discoverTopics(uid, all);
   }
+  // Preferencias por canal que el usuario ha marcado al calibrar o corregir
+  const channelPrefs = (await db.doc(`users/${uid}/meta/channels`).get()).data() || {};
   let done = 0;
   for (let i = 0; i < pending.length && Date.now() < deadline; i += TEXT_BATCH) {
     const chunk = pending.slice(i, i + TEXT_BATCH);
-    await classifyBatch(uid, topics, chunk);
+    await classifyBatch(uid, topics, chunk, channelPrefs);
     done += chunk.length;
   }
   return done;

@@ -3,7 +3,7 @@ import { store, getYouTubeToken } from './db.js';
 import * as YT from './youtube.js';
 import {
   LEVELS, suggest, buildQueue, weekStats, effectiveSeconds, effectiveMinutes,
-  isPending, staleVideos, processingProgress, fmtClock, fmtAgo,
+  isPending, processingProgress, fmtClock, fmtAgo,
 } from './suggest.js';
 
 /* ---------------- Estado ---------------- */
@@ -28,6 +28,9 @@ const S = {
   playlists: null,   // lista de playlists en el onboarding
   picked: null,      // Set de playlists elegidas
   analyzing: new Set(),
+  calibrated: new Set(),
+  cleanStats: { reviewed: 0, removed: 0 },
+  cleanUndo: [],
 };
 
 const $app = document.getElementById('app');
@@ -72,12 +75,14 @@ function render() {
   const onboarded = S.user && S.data.profile.onboarded;
   $app.classList.toggle('no-nav', !onboarded);
   let html = DEMO ? '<div class="demo-banner">Modo demo: vídeos de ejemplo. Rellena js/config.js para conectar tu cuenta.</div>' : '';
-  if (!onboarded) html += renderOnboarding();
+  if (S.user && S.view === 'clean' && S.data.profile.importedAt) html += renderClean();
+  else if (!onboarded) html += renderOnboarding();
   else if (S.view === 'inbox') html += renderInbox();
   else if (S.view === 'settings') html += renderSettings();
   else html += renderNow();
   $app.innerHTML = html;
-  renderNav(onboarded);
+  renderNav(onboarded && S.view !== 'clean');
+  if (S.view === 'clean') bindSwipe();
 }
 
 function renderNav(show) {
@@ -136,17 +141,164 @@ function renderOnboarding() {
   const canStart = p.total > 0 && p.text >= p.total;
   const topics = S.data.topics;
   return `
-    <div class="hero"><h1>Preparando tus vídeos</h1><p>La IA está clasificando tus ${p.total} vídeos. Puedes empezar en cuanto termine el primer paso: lo demás sigue solo en segundo plano.</p></div>
+    <div class="hero"><h1>Preparando tus vídeos</h1><p>La IA está clasificando tus vídeos. Puedes empezar en cuanto termine el primer paso: lo demás sigue solo en segundo plano.</p></div>
+    ${realityBox()}
     <div class="box">${progressBars(p)}</div>
+    ${cleanEntryBox(true)}
     ${topics.length ? `
       <div class="box">
-        <div class="box-head"><span class="box-title">Temas encontrados</span><span class="small">puedes cambiarlos en Ajustes</span></div>
-        <div class="topics-grid">${topics.map((t) => `<span class="tag ${t.kind === 'ocio' ? 'ocio' : 'accent'}">${esc(t.name)}</span>`).join('')}</div>
-        <p class="small">Morado: formativo, reparto a partes iguales. Ámbar: ocio, se desbloquea con ${CONFIG.rewardMinutes} min por cada ${CONFIG.rewardEvery} formativos.</p>
+        <div class="box-head"><span class="box-title">Revisa los temas</span><span class="small">opcional</span></div>
+        <p class="small">La IA ha agrupado tus vídeos así. Cambia el nombre, junta dos temas o marca cuáles son de ocio. Morado: formativo, reparto a partes iguales. Ámbar: ocio, se gana con ${CONFIG.rewardMinutes} min por cada ${CONFIG.rewardEvery} formativos.</p>
+        ${topicsEditor()}
       </div>` : ''}
+    ${calibrationBox()}
     ${S.data.meta.lastError ? `<p class="small" style="color:var(--ocio-text)">Último aviso del servidor: ${esc(S.data.meta.lastError)}</p>` : ''}
     <button class="btn primary block" data-action="finish-onboarding" ${canStart ? '' : 'disabled'}>${canStart ? 'Empezar a usar MyQueue' : 'Clasificando…'}</button>
     <p class="small" style="text-align:center">Los vídeos que aún no tengan análisis completo se analizan al momento cuando te toquen.</p>`;
+}
+
+/* ----- Piezas del onboarding (también en Ajustes y Bandeja) ----- */
+const pendingQueue = () => S.data.videos.filter((v) => !v.watched && !v.dismissed);
+
+function realityBox() {
+  const q = pendingQueue();
+  if (!q.length) return '';
+  const hours = q.reduce((a, v) => a + (v.durationSec || 0), 0) / 3600;
+  const months = hours / 30;
+  const removed = S.data.videos.filter((v) => v.dismissed && v.reviewed).length;
+  const when = months < 1.5 ? `unas ${Math.max(1, Math.round(hours))} jornadas de 1 hora` : months < 18 ? `unos ${Math.round(months)} meses` : `más de ${Math.floor(months / 12)} ${Math.floor(months / 12) === 1 ? 'año' : 'años'}`;
+  return `
+    <div class="box">
+      <div class="box-head"><span class="box-title">Tu cola</span>${removed ? `<span class="small">${removed} quitados al limpiar</span>` : ''}</div>
+      <div style="display:flex;gap:16px;align-items:baseline;flex-wrap:wrap">
+        <span style="font-size:32px;font-weight:800;letter-spacing:-1px">${q.length}</span><span class="meta">vídeos</span>
+        <span style="font-size:32px;font-weight:800;letter-spacing:-1px">${Math.round(hours)}</span><span class="meta">horas</span>
+      </div>
+      <p>Viendo <strong>1 hora al día</strong>, sin añadir nada nuevo, tardarías <strong>${when}</strong>.</p>
+    </div>`;
+}
+
+const cleanQueue = () => S.data.videos
+  .filter((v) => !v.watched && !v.dismissed && !v.reviewed && v.source !== 'inbox')
+  .sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
+
+function cleanEntryBox(onboarding) {
+  const left = cleanQueue().length;
+  const total = pendingQueue().filter((v) => v.source !== 'inbox').length;
+  if (!total) return '';
+  const reviewed = S.data.videos.filter((v) => v.reviewed && v.source !== 'inbox').length;
+  if (!left) return `<div class="box"><div class="box-title">Limpieza</div><p class="small">Has revisado toda tu cola. Buen trabajo.</p></div>`;
+  return `
+    <div class="box">
+      <div class="box-head"><span class="box-title">${onboarding ? 'Mientras esperas: limpia tu cola' : 'Limpieza'}</span>${reviewed ? `<span class="small">${reviewed} revisados</span>` : ''}</div>
+      <p class="small">Te enseño tus vídeos uno a uno, del más antiguo al más reciente. "Me lo quedo" o "Fuera". Puedes parar cuando quieras y seguir otro día.</p>
+      <a class="btn primary block" href="#clean">${reviewed ? `Seguir limpiando · quedan ${left}` : `Empezar a limpiar · ${left} vídeos`}</a>
+    </div>`;
+}
+
+function topicsEditor() {
+  const counts = {};
+  pendingQueue().forEach((v) => { counts[v.topicId] = (counts[v.topicId] || 0) + 1; });
+  const pen = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>';
+  const merge = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4v5a6 6 0 0 0 6 6h6"/><path d="M15 12l3 3-3 3"/><path d="M18 4v4"/></svg>';
+  return S.data.topics
+    .slice().sort((a, b) => (a.kind === 'ocio') - (b.kind === 'ocio') || (counts[b.id] || 0) - (counts[a.id] || 0))
+    .map((t) => `
+      <div style="display:flex;align-items:center;gap:4px;min-height:44px">
+        <span style="flex:1;min-width:0;font-size:14px;font-weight:600">${esc(t.name)} <span class="small">· ${counts[t.id] || 0}</span></span>
+        <button class="tag ${t.kind === 'ocio' ? 'ocio' : 'accent'}" data-action="toggle-kind" data-id="${esc(t.id)}" aria-label="${esc(t.name)}: ${t.kind === 'ocio' ? 'ocio' : 'formativo'}. Cambiar">${t.kind === 'ocio' ? 'Ocio' : 'Formativo'}</button>
+        <button class="icon-btn" data-action="rename-topic" data-id="${esc(t.id)}" aria-label="Renombrar ${esc(t.name)}">${pen}</button>
+        <button class="icon-btn" data-action="merge-topic" data-id="${esc(t.id)}" aria-label="Juntar ${esc(t.name)} con otro tema">${merge}</button>
+      </div>`).join('') || '<p class="small">Aún no hay temas.</p>';
+}
+
+function calibrationCandidates() {
+  const seen = new Set();
+  return pendingQueue()
+    .filter((v) => v.status?.text && (v.attentionSource === 'text' || !v.attentionSource) && !S.calibrated.has(v.id))
+    .sort((a, b) => (a.confidence ?? 0.5) - (b.confidence ?? 0.5))
+    .filter((v) => { const k = v.channel || v.id; if (seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, 6 - Math.min(6, S.calibrated.size));
+}
+
+function calibrationBox() {
+  const p = processingProgress(S.data.videos);
+  if (!p.total || p.text < p.total) return '';
+  const list = calibrationCandidates();
+  if (!list.length) {
+    return S.calibrated.size ? '<div class="box"><div class="box-title">Calibración hecha</div><p class="small">Gracias. Lo he aplicado también a los demás vídeos de esos canales.</p></div>' : '';
+  }
+  return `
+    <div class="box">
+      <div class="box-head"><span class="box-title">Ayuda a la IA</span><span class="small">${S.calibrated.size} de 6</span></div>
+      <p class="small">En estos vídeos la IA duda. ¿Qué atención piden? Lo aplico a todo su canal.</p>
+      ${list.map((v) => `
+        <div style="display:flex;flex-direction:column;gap:8px;padding:10px 0;border-top:1px solid var(--border)">
+          <div><div style="font-size:14px;font-weight:600;line-height:1.3">${esc(v.title)}</div><div class="small">${esc(v.channel || '')}${v.durationSec ? ` · ${Math.round(v.durationSec / 60)} min` : ''}</div></div>
+          <div class="chips" role="group" aria-label="Atención para ${esc(v.title)}">
+            ${Object.entries(LEVELS).map(([k, l]) => `<button class="chip" style="font-size:13px" data-action="calibrate" data-id="${esc(v.id)}" data-level="${k}" aria-pressed="${v.attention === k}">${l.short}</button>`).join('')}
+          </div>
+        </div>`).join('')}
+    </div>`;
+}
+
+/* ----- Limpieza uno a uno ----- */
+function renderClean() {
+  const queue = cleanQueue();
+  const v = queue[0];
+  const st = S.cleanStats;
+  const head = `
+    <div class="header"><div class="brand">Limpieza</div><a class="btn ghost" style="min-height:36px;padding:0 4px" href="#${S.data.profile.onboarded ? 'inbox' : ''}" data-action="clean-done">Terminar</a></div>
+    <div class="segment-row"><span>${st.reviewed} revisados hoy · ${st.removed} fuera</span><span>quedan ${queue.length}</span></div>`;
+  if (!v) {
+    return head + `<div class="box empty"><h2>Cola revisada</h2><p>Has repasado todos tus vídeos. Lo que has quitado desaparecerá de tus playlists de YouTube.</p><a class="btn primary" href="#${S.data.profile.onboarded ? 'inbox' : ''}" data-action="clean-done">Volver</a></div>`;
+  }
+  const topic = topicOf(v.topicId);
+  const date = v.addedAt ? new Date(v.addedAt).toLocaleDateString('es-ES', { month: 'long', year: 'numeric' }) : '';
+  return head + `
+    <div class="card clean-card" id="clean-card" style="touch-action:pan-y">
+      <div class="thumb">${v.thumb ? `<img src="${esc(v.thumb)}" alt="">` : ''}<span class="dur">${fmtClock(v.durationSec || 0)}</span></div>
+      <div class="card-body">
+        <div class="video-title">${esc(v.title)}</div>
+        <div class="meta">${esc(v.channel || '')}</div>
+        <div class="tags">
+          <span class="tag">Guardado ${esc(date)} · ${fmtAgo(v.addedAt)}</span>
+          ${topic ? `<span class="tag ${topic.kind === 'ocio' ? 'ocio' : 'accent'}">${esc(topic.name)}</span>` : ''}
+        </div>
+        ${v.summary?.length ? `<ul class="summary">${v.summary.slice(0, 2).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      </div>
+    </div>
+    <div class="btn-row">
+      <button class="btn danger" style="min-height:56px;font-size:16px" data-action="clean-out">Fuera</button>
+      <button class="btn primary" style="min-height:56px;font-size:16px" data-action="clean-keep">Me lo quedo</button>
+    </div>
+    <p class="small" style="text-align:center">También puedes deslizar la tarjeta: a la izquierda, fuera; a la derecha, te lo quedas.</p>
+    ${S.cleanUndo.length ? '<button class="btn ghost block" data-action="clean-undo">Deshacer el último</button>' : ''}`;
+}
+
+function bindSwipe() {
+  const card = document.getElementById('clean-card');
+  if (!card) return;
+  let x0 = null; let dx = 0;
+  card.addEventListener('pointerdown', (e) => { x0 = e.clientX; dx = 0; card.setPointerCapture(e.pointerId); card.style.transition = 'none'; });
+  card.addEventListener('pointermove', (e) => {
+    if (x0 === null) return;
+    dx = e.clientX - x0;
+    card.style.transform = `translateX(${dx}px) rotate(${dx / 30}deg)`;
+    card.style.opacity = String(1 - Math.min(0.5, Math.abs(dx) / 400));
+  });
+  const end = () => {
+    if (x0 === null) return;
+    x0 = null;
+    card.style.transition = 'transform .2s, opacity .2s';
+    if (Math.abs(dx) > 90) {
+      card.style.transform = `translateX(${dx > 0 ? 500 : -500}px)`;
+      card.style.opacity = '0';
+      setTimeout(() => actions[dx > 0 ? 'clean-keep' : 'clean-out'](), 150);
+    } else { card.style.transform = ''; card.style.opacity = ''; }
+  };
+  card.addEventListener('pointerup', end);
+  card.addEventListener('pointercancel', end);
 }
 
 /* ----- Ahora ----- */
@@ -301,7 +453,6 @@ function renderWeek(stats) {
 function renderInbox() {
   const items = inboxVideos();
   const full = items.length >= CONFIG.inboxLimit;
-  const stale = staleVideos(S.data.videos).slice(0, 15);
   return `
     <div class="header"><div class="brand">Bandeja</div><span class="pill ${full ? 'ocio' : ''}">${items.length}/${CONFIG.inboxLimit}</span></div>
     <p>Lo nuevo entra aquí, no en tus playlists. Compártelo desde YouTube a MyQueue o pega el enlace. Con la bandeja llena, primero mira o descarta algo.</p>
@@ -313,12 +464,7 @@ function renderInbox() {
     <div class="list">
       ${items.length ? items.map((v) => listItem(v, `<button class="icon-btn" data-action="dismiss-id" data-id="${esc(v.id)}" aria-label="Descartar ${esc(v.title)}">${ICON.x}</button>`)).join('') : '<p class="small">La bandeja está vacía.</p>'}
     </div>
-    <div class="box-head" style="margin-top:8px"><span class="label">Limpieza</span><span class="small">más de ${CONFIG.staleMonths} meses sin ver</span></div>
-    ${stale.length ? `<p class="small">Si llevas tanto tiempo sin verlos, puede que ya no te interesen.</p><div class="list">${stale.map((v) => listItem(v, `
-      <div style="display:flex;flex-direction:column">
-        <button class="btn ghost danger" style="min-height:36px;padding:0 6px" data-action="stale-delete" data-id="${esc(v.id)}">Borrar</button>
-        <button class="btn ghost" style="min-height:36px;padding:0 6px" data-action="stale-keep" data-id="${esc(v.id)}">Mantener</button>
-      </div>`)).join('')}</div>` : '<p class="small">Nada que limpiar.</p>'}`;
+    ${cleanEntryBox(false)}`;
 }
 
 function listItem(v, actions) {
@@ -327,21 +473,14 @@ function listItem(v, actions) {
 
 /* ----- Ajustes ----- */
 function renderSettings() {
-  const counts = {};
-  S.data.videos.filter(isPending).forEach((v) => { counts[v.topicId] = (counts[v.topicId] || 0) + 1; });
   const p = processingProgress(S.data.videos);
   const last = S.data.profile.lastSync ? fmtAgo(S.data.profile.lastSync) : 'nunca';
   const proc = S.data.meta;
   return `
     <div class="header"><div class="brand">Ajustes</div></div>
     <div class="box">
-      <div class="box-head"><span class="box-title">Temas</span><span class="small">toca para cambiar el tipo</span></div>
-      ${S.data.topics.map((t) => `
-        <div style="display:flex;align-items:center;gap:8px;min-height:44px">
-          <span style="flex:1;font-size:14px;font-weight:600">${esc(t.name)} <span class="small">· ${counts[t.id] || 0} pendientes</span></span>
-          <button class="tag ${t.kind === 'ocio' ? 'ocio' : 'accent'}" data-action="toggle-kind" data-id="${esc(t.id)}">${t.kind === 'ocio' ? 'Ocio' : 'Formativo'}</button>
-          <button class="icon-btn" data-action="rename-topic" data-id="${esc(t.id)}" aria-label="Renombrar ${esc(t.name)}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></button>
-        </div>`).join('') || '<p class="small">Aún no hay temas.</p>'}
+      <div class="box-head"><span class="box-title">Temas</span><span class="small">tipo, nombre o juntar</span></div>
+      ${topicsEditor()}
     </div>
     <div class="box">
       <div class="box-title">Playlists</div>
@@ -393,6 +532,7 @@ function sheetAttention(v) {
     if (root.querySelector('#apply-channel')?.checked) {
       const ids = S.data.videos.filter((x) => x.channel === v.channel && x.id !== v.id && x.attentionSource !== 'user').map((x) => x.id);
       if (ids.length) await store.updateVideos(ids, { attention: level, attentionSource: 'channel' });
+      await store.setChannelPref(v.channel, level);
     }
     closeSheet();
     toast('Corregido. Lo tendré en cuenta.');
@@ -628,13 +768,77 @@ const actions = {
     toast('Descartado.');
   },
   async 'dismiss-id'(el) { await store.updateVideo(el.dataset.id, { dismissed: true }); },
-  async 'stale-delete'(el) {
+  async calibrate(el) {
     const v = videoById(el.dataset.id);
-    await store.updateVideo(v.id, { dismissed: true });
-    await removeEverywhere(v);
-    toast('Borrado.');
+    const level = el.dataset.level;
+    if (!v) return;
+    S.calibrated.add(v.id);
+    await store.updateVideo(v.id, { attention: level, attentionSource: 'user' });
+    if (v.channel) {
+      const ids = S.data.videos.filter((x) => x.channel === v.channel && x.id !== v.id && x.attentionSource !== 'user').map((x) => x.id);
+      if (ids.length) await store.updateVideos(ids, { attention: level, attentionSource: 'channel' });
+      await store.setChannelPref(v.channel, level);
+    }
+    render();
   },
-  async 'stale-keep'(el) { await store.updateVideo(el.dataset.id, { keepOld: true }); },
+  'merge-topic'(el) {
+    const from = topicOf(el.dataset.id);
+    const others = S.data.topics.filter((t) => t.id !== from.id);
+    if (!others.length) return toast('No hay otro tema con el que juntarlo.');
+    openSheet(`
+      <h2>Juntar «${esc(from.name)}» con…</h2>
+      <p class="small">Sus vídeos pasarán al tema que elijas y «${esc(from.name)}» desaparecerá.</p>
+      ${others.map((t) => `<button class="btn block" data-sheet-action="merge" data-id="${esc(t.id)}">${esc(t.name)} <span class="small" style="color:inherit;opacity:.8">· ${t.kind === 'ocio' ? 'ocio' : 'formativo'}</span></button>`).join('')}
+      <button class="btn ghost" data-sheet-action="close">Cancelar</button>`, async (act, b) => {
+      closeSheet();
+      if (act !== 'merge') return;
+      const ids = S.data.videos.filter((v) => v.topicId === from.id).map((v) => v.id);
+      if (ids.length) await store.updateVideos(ids, { topicId: b.dataset.id, topicSource: 'merge' });
+      await store.deleteTopic(from.id);
+      toast(`Juntado: ${ids.length} vídeos movidos.`);
+    });
+  },
+  async 'clean-keep'() {
+    const v = cleanQueue()[0];
+    if (!v) return;
+    S.cleanUndo.push({ id: v.id, action: 'keep' });
+    S.cleanStats.reviewed++;
+    await store.updateVideo(v.id, { reviewed: true });
+  },
+  async 'clean-out'() {
+    const v = cleanQueue()[0];
+    if (!v) return;
+    S.cleanUndo.push({ id: v.id, action: 'out' });
+    S.cleanStats.reviewed++;
+    S.cleanStats.removed++;
+    await store.updateVideo(v.id, { reviewed: true, dismissed: true });
+    // Se quita de YouTube al terminar (así "Deshacer" no deja nada a medias)
+    for (const [playlistId, itemId] of Object.entries(v.playlistItems || {})) await store.queueRemoval({ videoId: v.id, playlistId, itemId });
+  },
+  async 'clean-undo'() {
+    const last = S.cleanUndo.pop();
+    if (!last) return;
+    const v = videoById(last.id);
+    S.cleanStats.reviewed = Math.max(0, S.cleanStats.reviewed - 1);
+    if (last.action === 'out') {
+      S.cleanStats.removed = Math.max(0, S.cleanStats.removed - 1);
+      for (const [playlistId, itemId] of Object.entries(v?.playlistItems || {})) await store.clearRemoval(`${playlistId}_${itemId}`);
+      await store.updateVideo(last.id, { reviewed: false, dismissed: false });
+    } else {
+      await store.updateVideo(last.id, { reviewed: false });
+    }
+  },
+  async 'clean-done'(el) {
+    S.cleanUndo = [];
+    location.hash = el.getAttribute('href').slice(1) || 'now';
+    const token = getYouTubeToken();
+    if (S.cleanStats.removed && token) {
+      try { await flushRemovals(token); toast(S.cleanStats.removed === 1 ? 'Quitado 1 vídeo de tus playlists de YouTube.' : `Quitados ${S.cleanStats.removed} vídeos de tus playlists de YouTube.`); } catch {}
+    } else if (S.cleanStats.removed) {
+      toast('Los quitaré de YouTube en la próxima sincronización.');
+    }
+    S.cleanStats = { reviewed: 0, removed: 0 };
+  },
   'edit-attention'() { const v = videoById(S.currentId); if (v) sheetAttention(v); },
   'edit-topic'() { const v = videoById(S.currentId); if (v) sheetTopic(v); },
   async 'toggle-kind'(el) {

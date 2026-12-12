@@ -87,11 +87,18 @@ class FirebaseStore {
   async updateVideo(id, patch) { await this.F.setDoc(this.ref('videos', id), patch, { merge: true }); }
   async updateVideos(ids, patch) {
     const { writeBatch } = this.F;
-    const batch = writeBatch(this.db);
-    ids.forEach((id) => batch.set(this.ref('videos', id), patch, { merge: true }));
-    await batch.commit();
+    for (let i = 0; i < ids.length; i += 400) {
+      const batch = writeBatch(this.db);
+      ids.slice(i, i + 400).forEach((id) => batch.set(this.ref('videos', id), patch, { merge: true }));
+      await batch.commit();
+    }
   }
   async setTopic(id, patch) { await this.F.setDoc(this.ref('topics', id), patch, { merge: true }); }
+  async deleteTopic(id) { await this.F.deleteDoc(this.ref('topics', id)); }
+  async setChannelPref(channel, level) {
+    if (!channel) return;
+    await this.F.setDoc(this.ref('meta', 'channels'), { [channel]: level }, { merge: true });
+  }
   async addLog(log) { await this.F.addDoc(this.col('logs'), log); }
 
   async queueRemoval(r) { await this.F.setDoc(this.ref('removals', `${r.playlistId}_${r.itemId}`), r); }
@@ -162,6 +169,8 @@ class DemoStore {
   async updateVideo(id, patch) { this.data.videos[id] = deepMerge(this.data.videos[id] || { id }, patch); this.save(); }
   async updateVideos(ids, patch) { ids.forEach((id) => { this.data.videos[id] = deepMerge(this.data.videos[id] || { id }, patch); }); this.save(); }
   async setTopic(id, patch) { this.data.topics[id] = { ...(this.data.topics[id] || {}), ...patch }; this.save(); }
+  async deleteTopic(id) { delete this.data.topics[id]; this.save(); }
+  async setChannelPref(channel, level) { this.data.channels = { ...(this.data.channels || {}), [channel]: level }; this.save(); }
   async addLog(log) { this.data.logs.push(log); this.save(); }
   async queueRemoval(r) { this.data.removals[`${r.playlistId}_${r.itemId}`] = r; this.save(); }
   async listRemovals() { return Object.entries(this.data.removals).map(([_id, r]) => ({ _id, ...r })); }
