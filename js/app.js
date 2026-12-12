@@ -241,7 +241,6 @@ function topicsEditor() {
   const counts = {};
   pendingQueue().forEach((v) => { counts[v.topicId] = (counts[v.topicId] || 0) + 1; });
   const pen = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>';
-  const merge = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4v5a6 6 0 0 0 6 6h6"/><path d="M15 12l3 3-3 3"/><path d="M18 4v4"/></svg>';
   return S.data.topics
     .slice().sort((a, b) => (a.kind === 'ocio') - (b.kind === 'ocio') || (counts[b.id] || 0) - (counts[a.id] || 0))
     .map((t) => `
@@ -249,7 +248,7 @@ function topicsEditor() {
         <span style="flex:1;min-width:0;font-size:14px;font-weight:600">${esc(t.name)} <span class="small">· ${counts[t.id] || 0}</span></span>
         <button class="tag ${t.kind === 'ocio' ? 'ocio' : 'accent'}" data-action="toggle-kind" data-id="${esc(t.id)}" aria-label="${esc(t.name)}: ${t.kind === 'ocio' ? 'ocio' : 'formativo'}. Cambiar">${t.kind === 'ocio' ? 'Ocio' : 'Formativo'}</button>
         <button class="icon-btn" data-action="rename-topic" data-id="${esc(t.id)}" aria-label="Renombrar ${esc(t.name)}">${pen}</button>
-        <button class="icon-btn" data-action="merge-topic" data-id="${esc(t.id)}" aria-label="Juntar ${esc(t.name)} con otro tema">${merge}</button>
+        <button class="tag" data-action="merge-topic" data-id="${esc(t.id)}" aria-label="Juntar ${esc(t.name)} con otro tema">Juntar</button>
       </div>`).join('') || '<p class="small">Aún no hay temas.</p>';
 }
 
