@@ -4,12 +4,12 @@
 
 export const CONFIG = {
   firebase: {
-    apiKey: '',
-    authDomain: '',
-    projectId: '',
-    storageBucket: '',
-    messagingSenderId: '',
-    appId: '',
+    apiKey: 'AIzaSyAiRk_MTSRfGVUw4df6ZImqR0AjRMo4CIw',
+    authDomain: 'myqueue-dbdd5.firebaseapp.com',
+    projectId: 'myqueue-dbdd5',
+    storageBucket: 'myqueue-dbdd5.firebasestorage.app',
+    messagingSenderId: '256827555773',
+    appId: '1:256827555773:web:e800a20cbccd0894001cd4',
   },
   // Región de las Cloud Functions (debe coincidir con functions/index.js)
   functionsRegion: 'europe-west1',

@@ -1,0 +1,72 @@
+name: Desplegar servidor
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'functions/**'
+      - 'firestore.rules'
+      - 'firestore.indexes.json'
+      - 'firebase.json'
+      - '.github/workflows/deploy.yml'
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      PROJECT: myqueue-dbdd5
+    steps:
+      - name: Comprobar secretos
+        id: check
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          GK: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -n "$SA" ] && [ -n "$GK" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::Faltan los secretos FIREBASE_SERVICE_ACCOUNT o GEMINI_API_KEY. No se despliega."; echo "ready=false" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ready == 'true'
+
+      - uses: actions/setup-node@v4
+        if: steps.check.outputs.ready == 'true'
+        with:
+          node-version: 22
+
+      - name: Instalar dependencias del servidor
+        if: steps.check.outputs.ready == 'true'
+        run: npm ci
+        working-directory: functions
+
+      - name: Credenciales de Google
+        if: steps.check.outputs.ready == 'true'
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then echo "Falta el secreto FIREBASE_SERVICE_ACCOUNT"; exit 1; fi
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/sa.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/sa.json" >> "$GITHUB_ENV"
+
+      - name: Guardar la clave de Gemini como secreto del servidor
+        if: steps.check.outputs.ready == 'true'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then echo "Falta el secreto GEMINI_API_KEY"; exit 1; fi
+          printf '%s' "$GEMINI_API_KEY" > "$RUNNER_TEMP/gemini.txt"
+          npx --yes firebase-tools@latest functions:secrets:set GEMINI_API_KEY \
+            --data-file "$RUNNER_TEMP/gemini.txt" --project "$PROJECT" --non-interactive --force
+          rm -f "$RUNNER_TEMP/gemini.txt"
+
+      - name: Desplegar funciones y reglas de Firestore
+        if: steps.check.outputs.ready == 'true'
+        run: npx --yes firebase-tools@latest deploy --only functions,firestore --project "$PROJECT" --non-interactive --force
+
+      - name: Borrar credenciales
+        if: always()
+        run: rm -f "$RUNNER_TEMP/sa.json"
