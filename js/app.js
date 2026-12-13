@@ -70,8 +70,27 @@ const videoById = (id) => S.data.videos.find((v) => v.id === id);
 const inboxVideos = () => S.data.videos.filter((v) => v.source === 'inbox' && !v.watched && !v.dismissed);
 
 /* ---------------- Render ---------------- */
+let lastHtml = '';
+let touching = false;
+let renderTimer = null;
+
+// Los datos llegan del servidor a menudo mientras procesa: se agrupan y nunca se repinta
+// la pantalla mientras tienes el dedo encima de un botón.
+function renderSoon() {
+  clearTimeout(renderTimer);
+  renderTimer = setTimeout(() => {
+    if (touching || $sheet.innerHTML) return renderSoon();
+    render();
+  }, 250);
+}
+document.addEventListener('pointerdown', () => { touching = true; }, true);
+const release = () => { setTimeout(() => { touching = false; }, 450); };
+document.addEventListener('pointerup', release, true);
+document.addEventListener('pointercancel', release, true);
+
 function render() {
-  if (!S.ready) { $app.innerHTML = '<div class="empty"><div class="spinner"></div></div>'; return; }
+  clearTimeout(renderTimer);
+  if (!S.ready) { $app.innerHTML = '<div class="empty"><div class="spinner"></div></div>'; lastHtml = ''; return; }
   const onboarded = S.user && S.data.profile.onboarded;
   $app.classList.toggle('no-nav', !onboarded);
   let html = DEMO ? '<div class="demo-banner">Modo demo: vídeos de ejemplo. Rellena js/config.js para conectar tu cuenta.</div>' : '';
@@ -83,7 +102,8 @@ function render() {
   else if (S.view === 'inbox') html += renderInbox();
   else if (S.view === 'settings') html += renderSettings();
   else html += renderNow();
-  $app.innerHTML = html;
+  // Si no ha cambiado nada visible, no se toca la página (así no se pierden toques)
+  if (html !== lastHtml) { $app.innerHTML = html; lastHtml = html; }
   renderNav(onboarded && S.view !== 'clean');
   if (S.view === 'clean') bindSwipe();
 }
@@ -289,6 +309,7 @@ function calibrationBox() {
 function renderClean() {
   const queue = cleanQueue();
   const v = queue[0];
+  S.cleanShownId = v?.id || null;
   const st = S.cleanStats;
   const head = `
     <div class="header"><div class="brand">Limpieza</div><a class="btn ghost" style="min-height:36px;padding:0 4px" href="#${S.data.profile.onboarded ? 'inbox' : ''}" data-action="clean-done">Terminar</a></div>
@@ -889,19 +910,25 @@ const actions = {
     });
   },
   async 'clean-keep'() {
-    const v = cleanQueue()[0];
-    if (!v) return;
+    const v = videoById(S.cleanShownId);
+    if (!v || v.reviewed || S.cleanBusy) return;
+    S.cleanBusy = true; setTimeout(() => { S.cleanBusy = false; }, 250);
     S.cleanUndo.push({ id: v.id, action: 'keep' });
     S.cleanStats.reviewed++;
-    await store.updateVideo(v.id, { reviewed: true });
+    const w = store.updateVideo(v.id, { reviewed: true });
+    render();
+    await w;
   },
   async 'clean-out'() {
-    const v = cleanQueue()[0];
-    if (!v) return;
+    const v = videoById(S.cleanShownId);
+    if (!v || v.reviewed || S.cleanBusy) return;
+    S.cleanBusy = true; setTimeout(() => { S.cleanBusy = false; }, 250);
     S.cleanUndo.push({ id: v.id, action: 'out' });
     S.cleanStats.reviewed++;
     S.cleanStats.removed++;
-    await store.updateVideo(v.id, { reviewed: true, dismissed: true });
+    const w = store.updateVideo(v.id, { reviewed: true, dismissed: true });
+    render();
+    await w;
     // Se quita de YouTube al terminar (así "Deshacer" no deja nada a medias)
     for (const [playlistId, itemId] of Object.entries(v.playlistItems || {})) await store.queueRemoval({ videoId: v.id, playlistId, itemId });
   },
@@ -1000,7 +1027,7 @@ document.addEventListener('click', (e) => {
   const fn = actions[el.dataset.action];
   if (!fn) return;
   if (el.tagName !== 'INPUT') e.preventDefault();
-  fn(el);
+  Promise.resolve(fn(el)).catch((err) => toast(err.message || String(err))).finally(() => render());
 });
 
 document.addEventListener('submit', (e) => {
@@ -1033,7 +1060,7 @@ function startSubscription() {
   unsub?.();
   unsub = store.subscribe((data) => {
     S.data = data;
-    render();
+    if (firstData) render(); else renderSoon();
     if (firstData) {
       firstData = false;
       afterFirstData();
