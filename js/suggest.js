@@ -61,7 +61,7 @@ function candidates(videos, level, exclude) {
   return videos.filter((v) => isPending(v) && ok.includes(v.attention || 'total') && !exclude.has(v.id));
 }
 
-function score(v, level, minutes, now) {
+function score(v, level, minutes, now, prefer = 'old') {
   let s = 0;
   if ((v.attention || 'total') === level) s += 3;              // encaja justo con tu atención
   const eff = effectiveSeconds(v) / 60;
@@ -69,7 +69,8 @@ function score(v, level, minutes, now) {
   else s -= Math.min(4, (eff - minutes) / minutes * 3);         // no cabe: penaliza
   if (v.status?.full) s += 1;                                   // tiene resumen y minutos clave
   const ageMonths = (now - (v.addedAt || now)) / (30 * 864e5);
-  s += Math.min(1.5, ageMonths / 12);                           // lo más antiguo primero
+  const age = Math.min(2, ageMonths / 24);
+  s += prefer === 'new' ? 2 - age : age;                        // se alterna: uno antiguo, uno reciente
   if (v.lastSuggestedAt) s -= Math.max(0, 1 - (now - v.lastSuggestedAt) / (7 * 864e5)); // no repetir
   return s;
 }
@@ -79,7 +80,7 @@ function score(v, level, minutes, now) {
  * mode 'formativo': reparte por igual entre temas formativos (el que menos minutos lleva esta semana).
  * mode 'ocio': solo vídeos de ocio que quepan en el saldo ganado.
  */
-export function suggest({ videos, topics, logs, level, minutes, mode = 'formativo', exclude = new Set(), now = Date.now() }) {
+export function suggest({ videos, topics, logs, level, minutes, mode = 'formativo', exclude = new Set(), now = Date.now(), prefer = 'old' }) {
   const kindOf = Object.fromEntries(topics.map((t) => [t.id, t.kind]));
   const stats = weekStats(logs, topics, new Date(now));
   let pool = candidates(videos, level, exclude).filter((v) => (kindOf[v.topicId] || 'formativo') === mode);
@@ -89,7 +90,7 @@ export function suggest({ videos, topics, logs, level, minutes, mode = 'formativ
     if (budget <= 0) return { video: null, reason: 'ocio-locked', stats };
     const fit = pool.filter((v) => effectiveSeconds(v) / 60 <= budget * 1.15);
     if (!fit.length) return { video: null, reason: pool.length ? 'ocio-too-long' : 'none', stats };
-    fit.sort((a, b) => score(b, level, budget, now) - score(a, level, budget, now));
+    fit.sort((a, b) => score(b, level, budget, now, prefer) - score(a, level, budget, now, prefer));
     return { video: fit[0], reason: 'ok', stats };
   }
 
@@ -104,7 +105,7 @@ export function suggest({ videos, topics, logs, level, minutes, mode = 'formativ
     const inTopic = pool.filter((v) => v.topicId === tid);
     const fits = inTopic.filter((v) => effectiveSeconds(v) / 60 <= minutes * 1.15);
     if (fits.length) {
-      fits.sort((a, b) => score(b, level, minutes, now) - score(a, level, minutes, now));
+      fits.sort((a, b) => score(b, level, minutes, now, prefer) - score(a, level, minutes, now, prefer));
       return { video: fits[0], reason: 'ok', stats, topicId: tid };
     }
   }
@@ -120,7 +121,7 @@ export function buildQueue(args) {
   const queue = [];
   let left = args.minutes;
   for (let i = 0; i < 25 && left > 2; i++) {
-    const { video } = suggest({ ...args, minutes: left, exclude });
+    const { video } = suggest({ ...args, minutes: left, exclude, prefer: i % 2 ? 'new' : 'old' });
     if (!video) break;
     const eff = effectiveSeconds(video) / 60;
     if (eff > left * 1.15 && queue.length) break;

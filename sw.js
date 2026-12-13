@@ -1,5 +1,5 @@
 // Service worker sencillo: la app abre sin conexión; los datos los gestiona Firestore.
-const CACHE = 'myqueue-v10';
+const CACHE = 'myqueue-v11';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png',
   'js/app.js', 'js/config.js', 'js/db.js', 'js/suggest.js', 'js/youtube.js', 'js/demo-data.js',

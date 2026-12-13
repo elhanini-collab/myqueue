@@ -370,7 +370,10 @@ function pickCurrent() {
   if (!S.level) return null;
   const cur = S.currentId && videoById(S.currentId);
   if (cur && isPending(cur) && !S.exclude.has(cur.id) && kindOf(cur) === S.mode) return { video: cur, reason: 'ok' };
-  const res = suggest({ videos: S.data.videos, topics: S.data.topics, logs: S.data.logs, level: S.level, minutes: S.minutes, mode: S.mode, exclude: S.exclude });
+  // Alterna: una vez el más antiguo que encaje, la siguiente el más reciente
+  const prefer = ls.get('mq-prefer', 'new');
+  const res = suggest({ videos: S.data.videos, topics: S.data.topics, logs: S.data.logs, level: S.level, minutes: S.minutes, mode: S.mode, exclude: S.exclude, prefer });
+  if (res.video && res.video.id !== S.currentId) ls.set('mq-prefer', prefer === 'new' ? 'old' : 'new');
   S.currentId = res.video?.id || null;
   S.showSummary = false;
   if (res.video && !res.video.status?.full) analyze(res.video.id, true);
